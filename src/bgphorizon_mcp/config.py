@@ -7,7 +7,9 @@ any MCP client's ``env`` block:
   the public ``/api/v1`` gateway (inherits metering + tier entitlements).
 - ``BGPHORIZON_API_URL``: base URL of the BGPHorizon site (default production).
 - ``BGPHORIZON_LOG_LEVEL``: DEBUG | INFO | WARNING | ERROR (default INFO).
-- ``BGPHORIZON_TIMEOUT``: per-request timeout in seconds (default 30).
+- ``BGPHORIZON_TIMEOUT``: per-request timeout in seconds (default 35). Longer than the
+  API's own 30 s query limit, so its answer (a 504 saying to narrow the window) arrives
+  instead of a bare client timeout.
 - ``BGPHORIZON_PUBLIC_URL``: HTTP transport only. The public origin clients reach
   this server through (e.g. ``https://bgphorizon.com``), used in the 401 that
   starts OAuth sign-in. Default: worked out from each request's forwarded
@@ -48,11 +50,11 @@ def load_settings(
         or os.environ.get("BGPHORIZON_API_URL")
         or DEFAULT_API_URL
     )
-    timeout_raw = os.environ.get("BGPHORIZON_TIMEOUT", "30")
+    timeout_raw = os.environ.get("BGPHORIZON_TIMEOUT", "35")
     try:
         timeout = float(timeout_raw)
     except ValueError:
-        timeout = 30.0
+        timeout = 35.0
     return Settings(
         api_key=api_key or os.environ.get("BGPHORIZON_API_KEY"),
         api_url=resolved_url,

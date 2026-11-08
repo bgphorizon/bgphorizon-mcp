@@ -7,6 +7,7 @@ silently misread it (persistence, vantage-point concentration, host routes, …)
 
 from __future__ import annotations
 
+import datetime as _dt
 import ipaddress
 from typing import Annotated, Any, Literal, Optional
 
@@ -386,10 +387,13 @@ def register_investigation_tools(mcp: FastMCP, client: BGPHorizonClient) -> None
         for pfx in prefixes:
             r = client.reachability(pfx, **{"from": start, "to": end})
             summary = (r.get("summary") or {})
+            series, note = _compact_series(r.get("series") or [])
+            if note:
+                warnings.append(warning(note[0], f"{r.get('cidr', pfx)}: {note[1]}"))
             results.append(
                 {
                     "prefix": r.get("cidr", pfx),
-                    "series": (r.get("series") or []),
+                    "series": series,
                     "windows": (summary.get("windows") or []),
                     "peers_tracked": summary.get("peers_tracked"),
                     "peak_pct": summary.get("peak_pct"),
@@ -1725,6 +1729,48 @@ def register_investigation_tools(mcp: FastMCP, client: BGPHorizonClient) -> None
             "meta": meta("registry", entries_listed=len(entries)),
         }
 
+
+
+SERIES_MAX_POINTS = 500
+
+
+def _compact_series(series: list[dict], cap: int = SERIES_MAX_POINTS) -> tuple[list[dict], Optional[tuple[str, str]]]:
+    """Shrink a reachability series for a model's context. The API sends a point per
+    event, and most repeat the previous counts: one prefix over 90 days was 16,098
+    points (2.2 MB), 1,998 of them changes. Unchanged points are dropped (lossless).
+    Above `cap` changes, each of `cap` time buckets keeps its point with the most
+    routeless peers, so no peak is lost; the server's outage `windows` keep exact
+    times. Returns the series and a (code, message) note, or None if untouched."""
+    if not series:
+        return series, None
+    key = lambda p: (p.get("peers_tracked"), p.get("peers_without_route"))  # noqa: E731
+    kept = [series[0]]
+    for p in series[1:]:
+        if key(p) != key(kept[-1]):
+            kept.append(p)
+    if kept[-1] is not series[-1]:
+        kept.append(series[-1])  # the state through the end of the window
+    if len(kept) <= cap:
+        if len(kept) == len(series):
+            return series, None
+        return kept, ("series_changes_only", f"kept the {len(kept)} points where the counts change, of {len(series)}; nothing else differs")
+    try:
+        ts = [_dt.datetime.fromisoformat(str(p["t"]).replace("Z", "+00:00")).timestamp() for p in kept]
+    except (KeyError, ValueError):
+        return kept, ("series_changes_only", f"kept the {len(kept)} points where the counts change, of {len(series)}")
+    t0, span = ts[0], (ts[-1] - ts[0]) or 1.0
+    best: dict[int, int] = {}
+    for i, t in enumerate(ts):
+        b = min(cap - 1, int((t - t0) / span * cap))
+        j = best.get(b)
+        if j is None or (kept[i].get("peers_without_route") or 0) > (kept[j].get("peers_without_route") or 0):
+            best[b] = i
+    idx = sorted(set(best.values()) | {0, len(kept) - 1})
+    return [kept[i] for i in idx], (
+        "series_downsampled",
+        f"{len(kept)} changes in the window ({len(series)} points); showing {len(idx)}, the worst "
+        "point in each time slice. Outage `windows` keep exact times; narrow the window for every change.",
+    )
 
 
 def _irr_compact(e: dict) -> dict:

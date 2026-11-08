@@ -191,7 +191,7 @@ The per-client, copy-paste guide is in
 |---|---|---|
 | `BGPHORIZON_API_KEY` | (none) | API key, forwarded as `Authorization: Bearer`. |
 | `BGPHORIZON_API_URL` | `https://bgphorizon.com` | BGPHorizon base URL. |
-| `BGPHORIZON_TIMEOUT` | `30` | Per-request timeout (seconds). |
+| `BGPHORIZON_TIMEOUT` | `35` | Per-request timeout (seconds). Above the API's 30 s query limit so its own error arrives first. |
 | `BGPHORIZON_LOG_LEVEL` | `INFO` | DEBUG surfaces every upstream request. |
 
 ## Develop

@@ -430,3 +430,45 @@ def test_tool_error_unexpected_logged_with_traceback(caplog):
     assert "missing" in str(err)
     rec = [r for r in caplog.records if r.name == "bgphorizon-mcp.tools"]
     assert len(rec) == 1 and rec[0].levelno == logging.ERROR and rec[0].exc_info is not None
+
+
+def _spt(i, without, tracked=100):
+    return {"t": f"2026-11-07T{i // 3600:02d}:{i // 60 % 60:02d}:{i % 60:02d}Z", "peers_tracked": tracked,
+            "peers_without_route": without, "pct_without": without / tracked}
+
+
+def test_compact_series_drops_only_unchanged_points():
+    from bgphorizon_mcp.tools.investigation import _compact_series
+    s = [_spt(0, 0), _spt(1, 0), _spt(2, 3), _spt(3, 3), _spt(4, 0), _spt(5, 0)]
+    out, note = _compact_series(s)
+    assert [p["peers_without_route"] for p in out] == [0, 3, 0, 0]  # changes, then the end state
+    assert out[-1]["t"] == s[-1]["t"] and note[0] == "series_changes_only"
+
+
+def test_compact_series_untouched_when_every_point_changes():
+    from bgphorizon_mcp.tools.investigation import _compact_series
+    s = [_spt(i, i % 2) for i in range(10)]
+    out, note = _compact_series(s)
+    assert out == s and note is None
+
+
+def test_compact_series_downsample_keeps_peaks_and_ends():
+    from bgphorizon_mcp.tools.investigation import _compact_series
+    s = [_spt(i, i % 7) for i in range(5000)]
+    s[2345]["peers_without_route"] = 95  # a short outage must survive
+    out, note = _compact_series(s, cap=100)
+    assert len(out) <= 102 and note[0] == "series_downsampled"
+    assert max(p["peers_without_route"] for p in out) == 95
+    assert out[0]["t"] == s[0]["t"] and out[-1]["t"] == s[-1]["t"]
+
+
+def test_reachability_warns_when_series_is_compacted():
+    class C:
+        def reachability(self, pfx, **p):
+            return {"cidr": pfx, "series": [_spt(i, 0) for i in range(50)], "summary": {"windows": []}}
+
+        def rpki_prefix(self, pfx):
+            return {}
+    out = call(C(), "reachability", {"prefixes": ["192.0.2.0/24"], "start": "2026-11-07", "end": "2026-11-07"})
+    assert len(out["series"]) == 2
+    assert any(w["code"] == "series_changes_only" for w in out["warnings"])

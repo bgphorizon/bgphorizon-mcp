@@ -177,6 +177,11 @@ Day-by-day origins for a prefix. **The persistence check.**
 
 Who could not reach it, and when.
 
+`series` keeps only the points where the counts change (`series_changes_only`).
+Above 500 changes it keeps the point with the most routeless peers in each of 500
+time slices (`series_downsampled`), so peaks survive; `windows` keep exact times.
+The API reads at most 90 days and says so with `window_shortened`.
+
 ```jsonc
 { "name": "reachability",
   "inputSchema": { "type": "object", "required": ["prefixes"], "properties": {
