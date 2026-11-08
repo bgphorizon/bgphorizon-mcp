@@ -18,6 +18,7 @@ from pydantic import Field
 from ..client import BGPHorizonClient
 from ..common import (
     api_tool,
+    as_days,
     default_window,
     meta,
     normalize_asn,
@@ -520,6 +521,7 @@ def register_operator_tools(mcp: FastMCP, client: BGPHorizonClient) -> None:
         prefixes at once use `bulk_registry` with `origin_asn`."""
         origin_asn = normalize_asn(origin_asn)
         plen = _plen(prefix)
+        (as_of,) = as_days(as_of)
         if as_of:
             ref_from = ref_to = as_of
             seen_from = seen_to = as_of

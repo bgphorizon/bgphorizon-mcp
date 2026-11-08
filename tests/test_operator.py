@@ -380,3 +380,23 @@ def test_health_check_enrichment_uses_cached_rdap_only():
     c = RecordingAuditClient()
     call(c, "health_check", {"asn": 13335, "checks": ["rpki", "irr"]})
     assert c.bulk_bodies and all(b.get("rdap_live") is False for b in c.bulk_bodies)
+
+
+class AsOfClient(FakeClient):
+    def __init__(self):
+        super().__init__()
+        self.seen = {}
+
+    def rpki_prefix(self, prefix, **p):
+        self.seen["rpki"] = p
+        return super().rpki_prefix(prefix, **p)
+
+
+def test_validate_announcement_rounds_as_of_timestamp():
+    # A timestamp as_of made /rpki/prefix return a 500; the day is what it means.
+    c = AsOfClient()
+    out = call(c, "validate_announcement", {"prefix": "192.0.2.0/24", "origin_asn": 64500,
+                                            "check_holder": False, "as_of": "2026-11-06T12:00:00Z"})
+    assert "T" not in "".join(str(v) for v in c.seen["rpki"].values())
+    assert out["registry_as_of"] == {"from": "2026-11-06", "to": "2026-11-06"}
+    assert any(w["code"] == "window_rounded_to_days" for w in out["warnings"])

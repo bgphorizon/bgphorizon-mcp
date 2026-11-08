@@ -12,7 +12,10 @@ import contextvars
 import datetime as _dt
 import functools
 import ipaddress
+import logging
 from typing import Any, Callable, Iterable, Iterator
+
+log = logging.getLogger("bgphorizon-mcp.tools")
 
 
 def now_iso() -> str:
@@ -83,7 +86,8 @@ def merge_warnings(result: Any, extra: list[dict]) -> Any:
 
 def api_tool(mcp: Any, **kwargs: Any) -> Callable:
     """Use in place of ``@mcp.tool()``: registers the tool and adds every warning the
-    API returned during the call to the tool's own ``warnings``."""
+    API returned during the call to the tool's own ``warnings``. A failed call is
+    logged and the exception re-raised unchanged, so the caller's error is the same."""
     def deco(fn: Callable) -> Callable:
         @functools.wraps(fn)
         def wrapper(*args: Any, **kw: Any) -> Any:
@@ -91,11 +95,39 @@ def api_tool(mcp: Any, **kwargs: Any) -> Callable:
             token = _api_warnings.set(bucket)
             try:
                 result = fn(*args, **kw)
+            except Exception as exc:
+                _log_tool_error(fn.__name__, kw, exc)
+                raise
             finally:
                 _api_warnings.reset(token)
             return merge_warnings(result, bucket)
         return mcp.tool(**kwargs)(wrapper)
     return deco
+
+
+def _log_tool_error(tool: str, kw: dict, exc: Exception) -> None:
+    """FastMCP turns a tool's exception into an error result without logging it, so
+    without this a failed call left no trace on the server. Rejected input (a 4xx or
+    bad arguments) is a warning, an API 5xx an error, anything else an error with a
+    traceback, since that is a bug in the tool."""
+    try:
+        args = ", ".join(f"{k}={_arg_summary(v)}" for k, v in kw.items() if v is not None)
+        status = getattr(exc, "status", None)
+        if isinstance(status, int) and status < 500 or isinstance(exc, ValueError):
+            log.warning("tool %s rejected (%s): %s", tool, args, exc)
+        elif isinstance(status, int):
+            log.error("tool %s failed (%s): %s", tool, args, exc)
+        else:
+            log.exception("tool %s raised (%s)", tool, args)
+    except Exception:  # noqa: BLE001  logging must never replace the tool's own error
+        pass
+
+
+def _arg_summary(v: Any) -> str:
+    if isinstance(v, (list, tuple)):
+        return f"[{len(v)} items]" if len(v) > 3 else repr(list(v))
+    s = repr(v)
+    return s if len(s) <= 80 else s[:77] + "..."
 
 
 def normalize_warnings(raw: Any) -> list[dict]:
@@ -126,6 +158,31 @@ def default_window(from_: str | None, to: str | None, *, days: int = 30) -> tupl
         end_d = today()
     start = (end_d - _dt.timedelta(days=days)).isoformat()
     return start, end
+
+
+def date_part(value: str | None) -> str | None:
+    """YYYY-MM-DD from a date or an RFC3339 timestamp (its UTC day as written);
+    None and bare dates pass through unchanged."""
+    if value and len(value) > 10 and value[10] in "Tt ":
+        return value[:10]
+    return value
+
+
+def as_days(*values: str | None) -> tuple[str | None, ...]:
+    """For tools whose API endpoint takes whole days: round each timestamp to its
+    day. The endpoints reject a timestamp (400, and a 500 on some), and the day
+    contains the requested time, so nothing is dropped. When anything was rounded,
+    the running tool call gets a `window_rounded_to_days` warning."""
+    out = tuple(date_part(v) for v in values)
+    if out != values:
+        bucket = _api_warnings.get()
+        if bucket is not None:
+            bucket.append(warning(
+                "window_rounded_to_days",
+                "This tool reads whole days (UTC), so the time of day was dropped and it read "
+                f"{', '.join(v for v in out if v)}. Use the timestamps in the result to narrow it.",
+            ))
+    return out
 
 
 def parse_duration_days(window: str, *, default: int = 30) -> int:

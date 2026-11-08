@@ -17,6 +17,8 @@ from ..client import BGPHorizonClient
 from ..common import (
     api_tool,
     concentration_warning,
+    as_days,
+    date_part,
     default_window,
     host_route_warning,
     length_distribution,
@@ -187,6 +189,7 @@ def register_investigation_tools(mcp: FastMCP, client: BGPHorizonClient) -> None
         announced during a short incident compared with normal, use `origin_episode`
         rather than diffing inventories by hand."""
         asn = normalize_asn(asn)
+        start, end = as_days(start, end)
         start, end = default_window(start, end, days=30)
         pres = client.presence(asn=asn, **{"from": start, "to": end})
         allp = pres.get("prefixes", []) or []
@@ -335,6 +338,7 @@ def register_investigation_tools(mcp: FastMCP, client: BGPHorizonClient) -> None
         day's origin set, MOAS days, and classified transitions (handover vs
         episode vs intermittent). This is the direct fix for mistaking a transient
         blip for a migration."""
+        start, end = as_days(start, end)
         start, end = default_window(start, end, days=60)
         pres = client.presence(prefix=prefix, **{"from": start, "to": end})
         target = pres.get("prefixes", [{}])
@@ -375,6 +379,7 @@ def register_investigation_tools(mcp: FastMCP, client: BGPHorizonClient) -> None
         series plus server-computed outage windows (>=5% of peers routeless). Accepts
         multiple prefixes so a multi-prefix event resolves in one call. Keep the
         window tight; this reads raw events."""
+        start, end = as_days(start, end)
         start, end = default_window(start, end, days=1)
         results = []
         warnings: list[dict] = []
@@ -491,7 +496,7 @@ def register_investigation_tools(mcp: FastMCP, client: BGPHorizonClient) -> None
         # which the gateway surfaces as a bare 502. Round a timestamp to its day: the
         # day window contains the requested one, so nothing in it is dropped.
         requested = (start, end)
-        start, end = _date_part(start), _date_part(end)
+        start, end = date_part(start), date_part(end)
         start, end = default_window(start, end, days=90)
         params: dict[str, Any] = {"from": start, "to": end, "limit": 500}
         if detection_type:
@@ -598,6 +603,7 @@ def register_investigation_tools(mcp: FastMCP, client: BGPHorizonClient) -> None
         Pass `origin_as` to see only one origin's paths. On a contested prefix the top
         paths otherwise all belong to the usual origin, and a short hijack's paths never
         make the list."""
+        start, end = as_days(start, end)
         start, end = default_window(start, end, days=30)
         params: dict[str, Any] = {"start_date": start, "end_date": end}
         if origin_as is not None:
@@ -673,6 +679,7 @@ def register_investigation_tools(mcp: FastMCP, client: BGPHorizonClient) -> None
         which of those upstreams carry the network's routes and how lopsided that
         is, use `path_diversity`. The two are complementary."""
         norm = normalize_asn(asn)
+        start, end = as_days(start, end)
         start, end = default_window(start, end, days=30)
         resp = client.asn_relationships(norm, start_date=start, end_date=end)
 
@@ -755,6 +762,7 @@ def register_investigation_tools(mcp: FastMCP, client: BGPHorizonClient) -> None
         single-threaded or too thinly observed for a meaningful diversity view; read
         `reason`. Default window is 14 days (current routing); widen it for more history."""
         norm = normalize_asn(asn)
+        start, end = as_days(start, end)
         start, end = default_window(start, end, days=14)
         resp = client.asn_propagation(norm, prefix=prefix, start_date=start, end_date=end)
 
@@ -1065,6 +1073,7 @@ def register_investigation_tools(mcp: FastMCP, client: BGPHorizonClient) -> None
         space: addresses in the block that no announcement covers, the easiest kind to
         announce unnoticed. If the block itself or a less-specific is announced, every
         address is routed and the estimate is 0 (`covered_by` names the route)."""
+        start, end = as_days(start, end)
         start, end = default_window(start, end, days=30)
         resp = client.prefix_subprefixes(prefix, start_date=start, end_date=end, limit=1000)
         subs = resp.get("subprefixes", []) or []
@@ -1191,6 +1200,7 @@ def register_investigation_tools(mcp: FastMCP, client: BGPHorizonClient) -> None
         (default: the latest full day) compares with it. Call this BEFORE describing
         anything as anomalous. An apparent spike is often just the platform's normal
         volume."""
+        (day,) = as_days(day)
         days = max(2, min(90, int(str(window).rstrip("dD") or 14)))
         resp = client.detections_trends(window=f"{days}d", by=by)
         series: dict[str, dict[str, int]] = {}
@@ -1214,7 +1224,10 @@ def register_investigation_tools(mcp: FastMCP, client: BGPHorizonClient) -> None
             }
         rows = dict(sorted(rows.items(), key=lambda kv: -kv[1]["window_total"]))
         warnings = []
-        if target == dates[-1]:
+        if target not in dates:
+            # Every count would read 0, which looks like a quiet day rather than a miss.
+            warnings.append(warning("day_outside_window", f"{target} is not in the window ({dates[0]} to {dates[-1]}), so its counts are 0. Widen `window` to include it."))
+        elif target == dates[-1]:
             warnings.append(warning("partial_day", f"{target} is today (UTC) and still filling in; compare a complete day."))
         return {
             "window": {"from": dates[0], "to": dates[-1]},
@@ -1509,6 +1522,7 @@ def register_investigation_tools(mcp: FastMCP, client: BGPHorizonClient) -> None
         if len(prefixes) > 2000 or len(asn_list) > 2000:
             raise ValueError("at most 2000 prefixes and 2000 asns per call")
         origin = normalize_asn(origin_asn) if origin_asn is not None else None
+        (as_of,) = as_days(as_of)
 
         pfx_out: list[dict] = []
         asn_out: list[dict] = []
@@ -1711,13 +1725,6 @@ def register_investigation_tools(mcp: FastMCP, client: BGPHorizonClient) -> None
             "meta": meta("registry", entries_listed=len(entries)),
         }
 
-
-def _date_part(value: Optional[str]) -> Optional[str]:
-    """YYYY-MM-DD from a date or an RFC3339 timestamp (its UTC day as written);
-    None and bare dates pass through unchanged."""
-    if value and len(value) > 10 and value[10] in "Tt ":
-        return value[:10]
-    return value
 
 
 def _irr_compact(e: dict) -> dict:

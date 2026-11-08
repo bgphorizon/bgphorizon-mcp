@@ -108,3 +108,11 @@ def test_every_report_standard_is_served_as_a_resource():
         "report.css",
     ):
         assert required in shipped, f"{required} is repo-only; hosted users cannot reach it"
+
+
+def test_write_report_steps_have_no_run_together_spaces():
+    # A trailing backslash before an indented line joined the lines and kept the
+    # indent, so step 2 reached the model with runs of spaces mid-sentence.
+    text = render("write_report", {"entity": "AS54994", "window": "60d"})
+    step2 = text[text.index("2. Do the full"):text.index("2a.")]
+    assert "  " not in step2.replace("\n   ", "\n")

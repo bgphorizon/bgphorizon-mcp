@@ -166,9 +166,9 @@ Procedure (step 0 above comes first and gates all of it):
    `bgphorizon://reference/qa-checklist`, `bgphorizon://reference/methodology`,
    `bgphorizon://reference/data-horizon`, `bgphorizon://reference/detection-types`,
    `bgphorizon://reference/glossary`.
-2. Do the full `investigate_entity` workup to gather evidence. For an incident by one \
-   network, build the report on `origin_episode` and take its timing and \
-   phases from `origin_reach`; a third-party account (another monitor's post) is a claim to \
+2. Do the full `investigate_entity` workup to gather evidence. For an incident by one
+   network, build the report on `origin_episode` and take its timing and
+   phases from `origin_reach`; a third-party account (another monitor's post) is a claim to
    check against them, with any difference in method stated.
 2a. If they asked to review first: present the numbered findings and WAIT. Do not
    continue to step 3 until they have said they are done.

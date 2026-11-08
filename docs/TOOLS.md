@@ -9,7 +9,11 @@ Twenty-six tools across three personas:
 Each maps to an analytical operation, not an endpoint.
 
 Common conventions:
-- Dates are `YYYY-MM-DD`; datetimes are RFC3339 UTC.
+- Dates are `YYYY-MM-DD`; datetimes are RFC3339 UTC. Tools that read whole days
+  (`inventory`, `origin_history`, `paths`, `relationships`, `path_diversity`,
+  `subprefixes`, `reachability`, `platform_baseline`, `bulk_registry`,
+  `validate_announcement`, `detections`) read an RFC3339 value as its date and add a
+  `window_rounded_to_days` warning.
 - Every response includes `warnings[]` (may be empty) and `meta` with
   `source` (`rollup` | `raw_events` | `registry`) and `computed_at`.
 - `warnings[]` includes every warning the API returned during the call, so partial

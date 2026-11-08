@@ -3,9 +3,12 @@ bulk_registry, which keep large results readable without changing what they say.
 
 import asyncio
 import json
+import logging
 
+import pytest
 from mcp.server.fastmcp import FastMCP
 
+from bgphorizon_mcp.client import APIError
 from bgphorizon_mcp.tools.investigation import register_investigation_tools
 
 
@@ -319,3 +322,111 @@ def test_bulk_registry_asns_only_makes_one_rdap_request():
     out = call(c, "bulk_registry", {"asns": [197207]})
     assert c.calls["registry_bulk"] == [{"include": ["rdap"], "asns": [197207]}]
     assert out["asns"][0]["asn"] == 197207 and out["prefixes"] == []
+
+
+class RecordingClient:
+    """Answers every API read with an empty result and records its arguments."""
+
+    def __init__(self):
+        self.calls = {}
+
+    def __getattr__(self, name):
+        def read(*args, **p):
+            self.calls[name] = p
+            return {}
+        return read
+
+
+# Each tool whose API endpoint takes whole days, and how the window reaches the client.
+DAY_TOOLS = [
+    ("inventory", {"asn": 64500}, "presence", ("from", "to")),
+    ("origin_history", {"prefix": "192.0.2.0/24"}, "presence", ("from", "to")),
+    ("paths", {"prefix": "192.0.2.0/24"}, "prefix_overview", ("start_date", "end_date")),
+    ("relationships", {"asn": 64500}, "asn_relationships", ("start_date", "end_date")),
+    ("path_diversity", {"asn": 64500}, "asn_propagation", ("start_date", "end_date")),
+    ("subprefixes", {"prefix": "192.0.2.0/22"}, "prefix_subprefixes", ("start_date", "end_date")),
+    ("reachability", {"prefixes": ["192.0.2.0/24"]}, "reachability", ("from", "to")),
+]
+
+
+@pytest.mark.parametrize("tool,args,method,keys", DAY_TOOLS)
+def test_day_tools_round_timestamps_and_warn(tool, args, method, keys):
+    c = RecordingClient()
+    out = call(c, tool, {**args, "start": "2026-11-05T12:50:00Z", "end": "2026-11-07T08:00:00Z"})
+    p = c.calls[method]
+    assert (p[keys[0]], p[keys[1]]) == ("2026-11-05", "2026-11-07")
+    assert any(w["code"] == "window_rounded_to_days" for w in out["warnings"])
+
+
+@pytest.mark.parametrize("tool,args,method,keys", DAY_TOOLS)
+def test_day_tools_pass_plain_dates_without_warning(tool, args, method, keys):
+    c = RecordingClient()
+    out = call(c, tool, {**args, "start": "2026-11-05", "end": "2026-11-07"})
+    p = c.calls[method]
+    assert (p[keys[0]], p[keys[1]]) == ("2026-11-05", "2026-11-07")
+    assert not any(w["code"] == "window_rounded_to_days" for w in out.get("warnings", []))
+
+
+def test_bulk_registry_rounds_as_of():
+    c = FakeClient(registry={"prefixes": {"10.0.0.0/24": {}}})
+    out = call(c, "bulk_registry", {"prefixes": ["10.0.0.0/24"], "as_of": "2026-11-06T12:00:00Z"})
+    assert c.calls["registry_bulk"][0]["as_of"] == "2026-11-06"
+    assert any(w["code"] == "window_rounded_to_days" for w in out["warnings"])
+
+
+class TrendClient:
+    def detections_trends(self, **p):
+        days = ["2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04"]
+        return {"points": [{"date": d, "series": "moas_conflict", "count": 10 + i} for i, d in enumerate(days)]}
+
+
+def test_platform_baseline_rounds_day_timestamp():
+    out = call(TrendClient(), "platform_baseline", {"day": "2026-11-02T00:00:00Z"})
+    assert out["day"] == "2026-11-02"
+    assert out["series"]["moas_conflict"]["day_count"] == 11
+    assert any(w["code"] == "window_rounded_to_days" for w in out["warnings"])
+
+
+def test_platform_baseline_flags_day_outside_window():
+    # A day the window does not contain reads 0 everywhere; say so instead of
+    # letting it pass for a quiet day.
+    out = call(TrendClient(), "platform_baseline", {"day": "2026-10-01"})
+    assert out["series"]["moas_conflict"]["day_count"] == 0
+    assert any(w["code"] == "day_outside_window" for w in out["warnings"])
+
+
+class FailingClient:
+    def __init__(self, exc):
+        self.exc = exc
+
+    def asn_relationships(self, *a, **p):
+        raise self.exc
+
+
+def _call_failing(exc, caplog):
+    caplog.set_level(logging.WARNING, logger="bgphorizon-mcp.tools")
+    with pytest.raises(Exception) as info:
+        call(FailingClient(exc), "relationships", {"asn": 64500})
+    return info.value
+
+
+def test_tool_error_rejected_input_logged_as_warning(caplog):
+    err = _call_failing(APIError(400, "invalid start_date", path="/asn/relationships"), caplog)
+    assert "Request rejected (400)" in str(err)  # the caller's error is unchanged
+    rec = [r for r in caplog.records if r.name == "bgphorizon-mcp.tools"]
+    assert len(rec) == 1 and rec[0].levelno == logging.WARNING
+    assert "relationships" in rec[0].getMessage() and "asn=64500" in rec[0].getMessage()
+    assert rec[0].exc_info is None
+
+
+def test_tool_error_api_5xx_logged_as_error(caplog):
+    _call_failing(APIError(500, "failed to query", path="/asn/relationships"), caplog)
+    rec = [r for r in caplog.records if r.name == "bgphorizon-mcp.tools"]
+    assert len(rec) == 1 and rec[0].levelno == logging.ERROR and rec[0].exc_info is None
+
+
+def test_tool_error_unexpected_logged_with_traceback(caplog):
+    err = _call_failing(KeyError("missing"), caplog)
+    assert "missing" in str(err)
+    rec = [r for r in caplog.records if r.name == "bgphorizon-mcp.tools"]
+    assert len(rec) == 1 and rec[0].levelno == logging.ERROR and rec[0].exc_info is not None
