@@ -82,6 +82,9 @@ ranked it.
 6. `timeline` / `paths` only if volume or transit structure is part of the finding.
 7. If route objects are part of the story (who registered the space, when an object \
 appeared or vanished): `irr_history(asn=... or prefix=...)`.
+8. If RPKI state changed (ROAs vanished, routes turned NotFound or Invalid): \
+`rpki_repositories` first, since a repository outage does that without the holder doing \
+anything. If the story is a leak or a forged path: `aspa(path=...)` on the suspect path.
 
 {_GUARDRAILS}
 

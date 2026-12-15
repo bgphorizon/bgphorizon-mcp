@@ -25,7 +25,7 @@ panel), passed as `BGPHORIZON_API_KEY`.
 git clone https://github.com/bgphorizon/bgphorizon-mcp.git && cd bgphorizon-mcp
 uv sync
 export BGPHORIZON_API_KEY=bgps_xxx
-uv run bgphorizon-mcp --selftest   # ✓ API reachable ✓ key valid ✓ 26 tools ✓ 9 resources ✓ 8 prompts
+uv run bgphorizon-mcp --selftest   # ✓ API reachable ✓ key valid ✓ 30 tools ✓ 9 resources ✓ 8 prompts
 ```
 
 The selftest prints a line per check, so a wrong key or an unreachable API shows
@@ -146,6 +146,19 @@ OpenAI Agents SDK, LangChain, n8n, VS Code) and reverse-proxy config.
 `irr_history`.
 
 **Operator tools (3):** `health_check`, `validate_announcement`, `visibility`.
+
+**RPKI infrastructure tools (2):** `rpki_repositories` (health of the repositories that
+publish ROAs and ASPAs: an outage there turns routes NotFound or Invalid without the
+holder doing anything) and `aspa` (a network's published providers, ASPA history, and
+AS path verification for route leaks and forged hops).
+
+**Blackhole tool (1):** `blackholes` (the blackhole (RTBH) routes the route collectors
+saw inside a prefix or originated by an ASN over a window, with first and last
+announcement, and a rollup by /24 or /48, origin and community).
+
+**Search tool (1):** `search` (the site's search box query language over the API: IRR
+objects, PeeringDB, BGP events or detections matching a field query or free text, for
+example everything a maintainer or as-set touches).
 
 **Alert tools (2):** `my_alerts`, `my_monitors`. Your own monitoring rather than the
 global table. `my_alerts(window="today")` returns every alert your monitors fired over a

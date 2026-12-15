@@ -561,10 +561,17 @@ def rpki_state(records: list[dict], asn: int, plen: int | None) -> dict:
         return {"state": "valid"}
     origins = {r.get("origin_asn") for r in records}
     reason = "as0" if origins == {0} else ("max_length" if asn in origins else "other_origin")
+    repos = {(r.get("cidr") or r.get("prefix"), r.get("origin_asn"), r.get("max_length")): r.get("repository")
+             for r in records if r.get("repository")}
     covering = sorted({(r.get("cidr") or r.get("prefix"), r.get("origin_asn"), r.get("max_length")) for r in records},
                       key=lambda x: (str(x[0]), x[1] or 0))
-    return {"state": "invalid", "reason": reason,
-            "covering_roas": [{"cidr": c, "origin_asn": o, "max_length": m} for c, o, m in covering[:5]]}
+    rows = []
+    for c, o, m in covering[:5]:
+        row = {"cidr": c, "origin_asn": o, "max_length": m}
+        if repos.get((c, o, m)):
+            row["repository"] = repos[(c, o, m)]
+        rows.append(row)
+    return {"state": "invalid", "reason": reason, "covering_roas": rows}
 
 
 def count_by(rows: list[dict], key: str) -> dict[str, int]:

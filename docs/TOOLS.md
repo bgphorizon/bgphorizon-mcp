@@ -1,10 +1,13 @@
 # MCP Tool Schemas
 
-Twenty-six tools across three personas:
+Thirty tools in six groups:
 
 - **Investigation** (21): analyzing a network you do not run
 - **Operator** (3): watching one you do
 - **Alerts** (2): reading your own monitoring, for reports
+- **RPKI infrastructure** (2): repository health and ASPA
+- **Blackholes** (1): blackhole (RTBH) routes in a prefix or from an ASN
+- **Search** (1): the site's search box query language (IRR, PeeringDB, events, detections)
 
 Each maps to an analytical operation, not an endpoint.
 
@@ -811,6 +814,233 @@ and `maintainers` still cover all of them.
 ---
 ---
 
+
+# RPKI infrastructure tools
+
+## `rpki_repositories`
+
+Health of the RPKI repositories (publication points) that publish ROAs and ASPAs.
+
+```jsonc
+{ "name": "rpki_repositories",
+  "inputSchema": { "type": "object", "properties": {
+    "repository": { "type": "string", "description": "rsync URI, or a unique part of it such as 'idnic'" },
+    "days":   { "type": "integer", "default": 7, "description": "1 to 90" },
+    "status": { "enum": ["outage","degraded","sync_failing","ok","inactive"] },
+    "trust_anchor": { "enum": ["afrinic","apnic","arin","lacnic","ripe"] } } } }
+```
+
+Without `repository`, every repository worst first:
+
+```jsonc
+{ "as_of": "2026-11-18T23:37:39Z", "window_days": 7, "runs": 249,
+  "status_counts": { "ok": 83, "inactive": 7, "degraded": 1, "outage": 4 },
+  "trust_anchors": [{ "ta": "apnic", "vrps": 299133, "prefixes": 271340, "origin_asns": 19510 }],
+  "unlabelled_vrps": 0,
+  "problems": [{ "repository": "rsync://krill.accuristechnologies.ca/repo", "status": "outage",
+                 "trust_anchors": ["arin","ripe"], "vrps": 0, "baseline_vrps": 39, "change_pct": -100,
+                 "min_vrps": 0, "min_at": "2026-11-18T11:00:08Z", "incidents": 1,
+                 "sync": { "state": "failed", "failed_runs": 31 } }],
+  "repositories": [ /* every repository in the same shape, problems first */ ] }
+```
+
+With `repository`, one repository run by run:
+
+```jsonc
+{ "repository": "rsync://rpki-rsync.idnic.net/repo", "trust_anchors": ["apnic"],
+  "as_of": "2026-11-18T23:37:39Z", "window_days": 60, "status": "ok",
+  "baseline_vrps": 15089, "change_pct": 2.7,
+  "latest": [{ "ta": "apnic", "vrps": 15497, "prefixes": 14692, "origin_asns": 2716,
+               "earliest_expiry": "2026-11-19T07:07:19Z" }],
+  "sync": { "state": "synced", "protocol": "rrdp", "last_synced": "2026-11-18T23:37:39Z", "failed_runs": 0 },
+  "incidents": [{ "start": "2026-10-05T03:13:52Z", "end": "2026-10-05T06:14:58Z",
+                  "recovered_at": "2026-10-05T06:58:27Z", "ongoing": false, "runs": 5,
+                  "min_vrps": 250, "min_at": "2026-10-05T04:45:43Z", "last_good_run": "2026-10-05T02:28:53Z" }],
+  "top_origins": [{ "asn": 23693, "vrps": 1072 }, { "asn": 24203, "vrps": 811 }],
+  "runs": [{ "t": "2026-10-05T02:28:53Z", "vrps": 11021 }, { "t": "2026-10-05T03:13:52Z", "vrps": 1367 },
+           { "t": "2026-10-05T03:59:23Z", "vrps": 251 }, { "t": "2026-10-05T06:58:27Z", "vrps": 10033 }],
+  "runs_total": 2061 }
+```
+
+When a repository cannot be fetched, validators keep serving the cached objects
+until they expire; then its VRPs vanish and routes read NotFound (or Invalid under
+a covering ROA) without the holders changing anything. Check this before reading an
+RPKI state change as the holder's doing.
+
+`status` compares the latest run with the baseline (the median VRP count over the
+window): `outage` below half of it, `degraded` below 90%, `sync_failing` when the
+counts look normal but every fetch has failed for 2 hours or more (cached until
+`earliest_expiry`; a single failed fetch is common and does not count), `ok`,
+and `inactive` (the fetch fails and it had no VRPs in the window, typically an abandoned
+delegated CA; listed last and left out of `problems`). Drops of fewer than 10 VRPs never count, so tiny repositories do not flap.
+`incidents` are stretches of runs below half the baseline. `runs` keeps the first and
+last run, every sync state change, and every run whose count moved 1% or 10 VRPs from
+the last one kept (`runs_total` counts all). During an ongoing drop,
+`missing_origins` lists the origin ASNs that had VRPs in the run before it began and
+have none now. Our validator runs about every 40 minutes; counts go back to
+2026-08-19 and sync state to 2026-11-18. A name matching several repositories is
+rejected with the candidates.
+
+## `aspa`
+
+ASPA records, AS path verification against them, and ASPA changes.
+
+```jsonc
+{ "name": "aspa",
+  "inputSchema": { "type": "object", "properties": {
+    "path":  { "type": "string", "description": "AS path, neighbor first, origin last" },
+    "date":  { "type": "string", "description": "verify against this day's ASPAs" },
+    "asn":   { "type": "integer" },
+    "start": { "type": "string" }, "end": { "type": "string" },
+    "provider": { "type": "integer", "description": "changes adding or removing this provider" },
+    "limit": { "type": "integer", "default": 200, "description": "at most 2000" } } } }
+```
+
+```jsonc
+{ "verification": {
+    "path": "174 3356 293 43", "compressed": [174, 3356, 293, 43], "as_of": "2026-11-18T23:37:39Z",
+    "downstream": { "outcome": "valid",
+                    "ramps": { "max_up_ramp": 4, "min_up_ramp": 3, "max_down_ramp": 1, "min_down_ramp": 1 } },
+    "upstream": { "outcome": "unknown", "reason": "AS3356 has no ASPA, so the hop to AS174 cannot be checked" },
+    "hops": [{ "from": 43, "to": 293, "up": "Provider+", "down": "Not Provider+" },
+             { "from": 293, "to": 3356, "up": "Provider+", "down": "No Attestation" },
+             { "from": 3356, "to": 174, "up": "No Attestation", "down": "Not Provider+" }],
+    "aspas": [{ "customer_asn": 174, "no_providers": true, "provider_count": 0, "providers": [] },
+              { "customer_asn": 43, "provider_count": 1, "providers": [293],
+                "repository": "rsync://rpki.arin.net/repository" }],
+    "applies": "downstream for paths seen at route collectors …" } }
+```
+
+With `path`, verification follows draft-ietf-sidrops-aspa-verification (revision 31).
+`downstream` is the result for a route received from a provider, which is the case for
+paths seen at route collectors; `upstream` for a route from a customer, a peer or a route
+server. `invalid` means the path contradicts a published ASPA (a leak or a forged hop;
+`reason` names the hop) and comes with an `aspa_invalid` warning; `unknown` means an AS
+on the path has no ASPA. `hops` gives each adjacent pair's attestation both ways,
+origin first.
+
+With `asn`: `{ "asn": { "has_aspa", "aspa", "provider_of": { "total", "customers" }, "history" } }`,
+the ASN's providers (`no_providers` when its ASPA lists only AS0), the customers naming it
+as a provider (first 100), and its ASPA changes from `start` (default 90 days back) to
+`end`. With neither: `{ "changes": { "from", "to", "total", "counts", "changes" } }` across
+all networks (default the last 7 days), optionally only changes adding or removing
+`provider`. Provider lists over 40 are cut (`provider_count` has the total).
+
+History starts 2026-08-19. Days before 2026-11-18 come from rpkiviews' daily snapshots,
+later days from our validator's last run of each day (`source`). The two validators do
+not accept exactly the same ASPAs, so changes dated 2026-11-18 can reflect the switch;
+a `source_switch` warning says so.
+
+# Blackhole tools
+
+## `blackholes`
+
+Blackhole (RTBH) routes seen by the route collectors, inside a prefix or originated by
+an ASN, over a window. A blackhole route asks networks to drop all traffic to an
+address, usually to protect it during a DDoS.
+
+```jsonc
+{ "name": "blackholes",
+  "inputSchema": { "type": "object", "properties": {
+    "prefix": { "type": "string", "description": "CIDR: the routes inside it, itself included" },
+    "asn":    { "type": "integer", "description": "the routes it originated, IPv4 and IPv6" },
+    "start":  { "type": "string", "description": "YYYY-MM-DD or RFC3339; default 90 days before end" },
+    "end":    { "type": "string", "description": "YYYY-MM-DD (the whole day) or RFC3339; default now" },
+    "max_listed": { "type": "integer", "default": 200, "minimum": 1, "maximum": 1000 } } } }
+```
+
+Give exactly one of `prefix` or `asn`. The window may span at most 400 days. A route
+counts when it carried 65535:666 (RFC 7999) at any length, or another `<asn>:666` on a
+/32 or /128; `:666` on ordinary routes is not trusted (3356:666 is Lumen's peer-route
+tag).
+
+```jsonc
+{ "prefix": "39.109.50.0/24", "start": "2026-12-02T00:00:00Z", "end": "2026-12-02T23:59:59.999Z",
+  "total": 255,
+  "routes": [{ "cidr": "39.109.50.35/32", "origin_as": 219289,
+               "communities": ["41378:666", "65535:666", "666:666"],
+               "first_seen": "2026-12-02T16:22:33Z", "last_seen": "2026-12-02T17:02:08Z",
+               "sessions": 3 }],
+  "blocks": [{ "block": "39.109.50.0/24", "routes": 255, "origins": [219289],
+               "first_seen": "2026-12-02T16:22:33Z", "last_seen": "2026-12-02T17:02:08Z" }],
+  "block_count": 1, "origins": [{ "asn": 219289, "routes": 255 }],
+  "communities": { "41378:666": 255, "65535:666": 255, "666:666": 255 },
+  "note": "Blackhole (RTBH) routes seen by public route collectors: ...", "warnings": [] }
+```
+
+`routes` are one entry per route and origin, most recently announced first, capped at
+`max_listed`. `first_seen` and `last_seen` are the first and last tagged announcement in
+the window; a blackhole left in place sends no new announcements, so it can still be
+active after `last_seen`. `sessions` counts the collector sessions (collector, peer AS)
+that received it. `blocks` groups the routes by /24 (IPv4) or /48 (IPv6), the grouping
+the `blackhole_route` detection uses: dozens of addresses in one block at once are one
+event. The rollups count every fetched route (up to 1,000, most recent first;
+`blackholes_truncated` says when more matched). Only blackholes that reach the public
+collectors are visible, so an empty result (`coverage` warning) does not mean none
+happened. Plans that cannot see the `blackhole_route` detection get an error.
+
+---
+
+# Search tool
+
+## `search`
+
+The site's search box over the API (`GET /search`): the same query language and the
+same results tabs, as JSON. For questions the other tools do not take directly, such as
+everything a maintainer, contact or as-set touches, or BGP events matching a field
+query.
+
+```jsonc
+{ "name": "search",
+  "inputSchema": { "type": "object", "required": ["query"], "properties": {
+    "query":  { "type": "string", "description": "field:value terms with AND, OR, NOT, parentheses and * wildcards, or free text" },
+    "type":   { "type": "string", "enum": ["irr", "events", "detections"], "default": "irr" },
+    "start":  { "type": "string", "description": "YYYY-MM-DD; default 30 days before end, or your plan's history limit" },
+    "end":    { "type": "string", "description": "YYYY-MM-DD; default today" },
+    "collector_id": { "type": "string", "description": "events only: one route collector, e.g. rrc00" },
+    "limit":  { "type": "integer", "default": 200, "minimum": 1, "maximum": 1000 },
+    "offset": { "type": "integer", "default": 0, "minimum": 0 } } } }
+```
+
+Field names use a colon (`route.mnt_by:MNT-RL-925`, `as_set.as_set_name:AS-64013`,
+`asn:13335 AND type:announcement`). The full list of fields and operators is on the
+site's search documentation page.
+
+```jsonc
+{ "query": "RL-925", "parsed_as": "Free text search: RL-925", "type": "irr",
+  "start_date": "2026-11-14", "end_date": "2026-12-14",
+  "prefixes": [{ "cidr": "103.37.0.0/22", "origin_asns": [958], "source": "ARIN",
+                 "descr": "RedLuff, LLC", "mnt_by": "MNT-RL-925", "matched_on": "mnt_by" }],
+  "asns": [{ "asn": 958, "as_name": "GENIE-NODEBUFF", "matched_on": "route origin" },
+           { "asn": 64013, "as_name": "YANCYLIMITED-AS-HK", "source": "APNIC", "matched_on": "as-set member" }],
+  "as_sets": [{ "as_set_name": "AS-64013", "members": ["AS64013"], "mnt_by": ["MNT-RL-925"], "matched_on": "mnt_by" }],
+  "route_sets": [], "maintainers": [], "contacts": [],
+  "peeringdb": { "networks": [], "organizations": [], "exchanges": [], "facilities": [], "contacts": [] },
+  "counts": { "prefixes": 26, "asns": 18, "as_sets": 2, "route_sets": 0, "maintainers": 0, "contacts": 0,
+              "peeringdb_networks": 0, "peeringdb_organizations": 0, "peeringdb_exchanges": 0,
+              "peeringdb_facilities": 0, "peeringdb_contacts": 0 },
+  "total": 46, "next_offset": null, "query_time_ms": 1829, "warnings": [] }
+```
+
+`type="irr"` returns IRR route objects (`prefixes`), `asns`, `as_sets`, `route_sets`,
+`maintainers` and `contacts`, plus PeeringDB matches. Free text searches every IRR
+object type and PeeringDB; `pdb.` fields search PeeringDB only. Each row's `matched_on`
+names the field that matched. `asns` also lists the ASNs linked to the matches: the
+origins of matching route objects (`route origin`) and the ASN members of matching
+as-sets (`as-set member`), whether or not they have an aut-num object.
+
+`type="events"` returns `events` (announcements and withdrawals, newest first).
+`type="detections"` returns `incidents`, the same search as `detections`, with the
+detection type in the query (`detection.type:moas_conflict`); it needs a plan that
+includes detections.
+
+`counts` are the rows in this call per list. At most 1,000 rows per call: when more
+match, `next_offset` is set and a `more_results` warning says how many. Dates are
+limited to your plan's history window; a moved start date is reported in `warnings`.
+`no_matches` usually means a field name without its colon or a window too short.
+
+---
+
 # Operator tools
 
 For networks you own or operate. These answer "is my stuff correct and healthy?"
@@ -920,6 +1150,12 @@ over 200 KB. The `rpki`, `rpki_invalid`, `irr` and `maxlength` rows carry:
   `holder_approximate` means the RDAP record is the registration containing the prefix
   rather than a lookup of the prefix itself.
 
+**`rpki_repository`** (high when a repository is in outage, else medium) appears when
+an RPKI repository publishing the ASN's ROAs is in outage, degraded, or failing to sync:
+its `rows` name each repository with its ROA count, status, sync state and
+`earliest_expiry`. `score.roa_repositories` always lists the repositories holding the
+ASN's ROAs, with their ROA counts and status.
+
 **`rpki_invalid`** (high) is separate from **`rpki`** (NotFound, medium). An invalid
 route is dropped by networks performing origin validation; NotFound is only
 unprotected. `reason` is `as0` (covered only by AS0 ROAs, the holder's "do not route"
@@ -1021,7 +1257,8 @@ prefix. With `as_of`, the same check against a past day's ROAs and IRR objects.
 ```jsonc
 { "prefix": "198.51.100.0/24", "origin_asn": 64500,
   "rpki": { "status": "invalid",
-            "covering_roas": [{ "cidr": "198.51.100.0/24", "origin_asn": 64501, "max_length": 24 }],
+            "covering_roas": [{ "cidr": "198.51.100.0/24", "origin_asn": 64501, "max_length": 24,
+                                "repository": "rsync://rpki.ripe.net/repository" }],
             "reason": "RPKI-invalid: no covering ROA authorizes AS64500 (covering: 198.51.100.0/24 AS64501 max /24).",
             "would_be_rejected_by": "any network performing origin validation" },
   "irr":  { "status": "missing", "detail": "No route object; IRR-based filters have nothing to match." },
@@ -1037,7 +1274,9 @@ prefix. With `as_of`, the same check against a past day's ROAs and IRR objects.
 `verdict` is `clear` | `warn` | `blocked`. `covering_roas` lists every ROA whose
 prefix contains the announcement, including ones whose `max_length` is too short and
 AS0 ROAs (the holder's "do not route" marker). Either kind makes the announcement
-invalid, and `reason` says which applies. `announced_by` is the origins seen in
+invalid, and `reason` says which applies. Each ROA carries the `repository` it is published in, and
+a valid result names the authorizing ROA's: if that repository goes down, the ROA lapses
+and the route reads NotFound or Invalid until it recovers (`rpki_repositories`). `announced_by` is the origins seen in
 the last 7 days (or on `as_of`), not a live table. The `recently_transferred`
 flag exists because of the ten-month invalid tail observed in the AS54994
 report: freshly transferred space routinely still carries the old holder's ROAs.

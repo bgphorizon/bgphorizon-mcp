@@ -141,6 +141,14 @@ class BGPHorizonClient:
     def prefix_subprefixes(self, prefix: str, **p: Any) -> Any:
         return self.get("/prefix/subprefixes", prefix=prefix, **p)
 
+    def prefix_blackholes(self, prefix: str, **p: Any) -> Any:
+        """Blackhole (RTBH) routes inside a prefix (/prefix/blackholes)."""
+        return self.get("/prefix/blackholes", prefix=prefix, **p)
+
+    def asn_blackholes(self, asn: int | str, **p: Any) -> Any:
+        """Blackhole (RTBH) routes an ASN originated (/asn/blackholes)."""
+        return self.get("/asn/blackholes", asn=asn, **p)
+
     def prefix_hierarchy(self, prefix: str) -> Any:
         return self.get("/prefix/hierarchy", prefix=prefix)
 
@@ -178,6 +186,24 @@ class BGPHorizonClient:
     def rpki_asn(self, asn: int | str, **p: Any) -> Any:
         return self.get("/rpki/asn", asn=asn, **p)
 
+    def rpki_repositories(self, **p: Any) -> Any:
+        """Every RPKI repository with VRP counts, status and sparklines (/rpki/repositories)."""
+        return self.get("/rpki/repositories", **p)
+
+    def rpki_repository(self, repository: str, **p: Any) -> Any:
+        """One RPKI repository run by run (/rpki/repository)."""
+        return self.get("/rpki/repository", repository=repository, **p)
+
+    def aspa_asn(self, asn: int | str, **p: Any) -> Any:
+        return self.get("/aspa/asn", asn=asn, **p)
+
+    def aspa_changes(self, **p: Any) -> Any:
+        return self.get("/aspa/changes", **p)
+
+    def aspa_verify(self, as_path: str, **p: Any) -> Any:
+        # The query parameter is called path, like get()'s own first argument.
+        return self._request("GET", "/aspa/verify", params=_clean({"path": as_path, **p}))
+
     def irr_prefix(self, prefix: str, **p: Any) -> Any:
         return self.get("/irr/prefix", prefix=prefix, **p)
 
@@ -211,6 +237,11 @@ class BGPHorizonClient:
 
     def detections_search(self, **p: Any) -> Any:
         return self.get("/detections/search", **p)
+
+    # Search box query language (/search): type = irr | events | detections
+
+    def search(self, **p: Any) -> Any:
+        return self.get("/search", **p)
 
     def detections_trends(self, **p: Any) -> Any:
         return self.get("/detections/trends", **p)

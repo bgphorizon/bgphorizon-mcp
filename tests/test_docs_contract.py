@@ -9,8 +9,11 @@ import re
 from mcp.server.fastmcp import FastMCP
 
 from bgphorizon_mcp.tools.alerts import register_alert_tools
+from bgphorizon_mcp.tools.blackholes import register_blackhole_tools
 from bgphorizon_mcp.tools.investigation import register_investigation_tools
 from bgphorizon_mcp.tools.operator import register_operator_tools
+from bgphorizon_mcp.tools.rpki import register_rpki_tools
+from bgphorizon_mcp.tools.search import register_search_tools
 
 DOC = pathlib.Path(__file__).resolve().parents[1] / "docs" / "TOOLS.md"
 # Nested object parameters whose inner keys appear in the documented schema.
@@ -19,7 +22,8 @@ NESTED_KEYS = {"compare_windows": {"from", "to"}}
 
 def _tools() -> dict[str, set[str]]:
     mcp = FastMCP("docs")
-    for register in (register_operator_tools, register_investigation_tools, register_alert_tools):
+    for register in (register_operator_tools, register_investigation_tools, register_alert_tools, register_rpki_tools,
+                     register_blackhole_tools, register_search_tools):
         register(mcp, None)
     return {t.name: set((t.inputSchema.get("properties") or {}).keys()) for t in asyncio.run(mcp.list_tools())}
 

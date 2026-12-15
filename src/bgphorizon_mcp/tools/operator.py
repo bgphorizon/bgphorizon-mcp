@@ -86,6 +86,8 @@ def register_operator_tools(mcp: FastMCP, client: BGPHorizonClient) -> None:
         }
         if "rpki" in checks or "maxlength" in checks:
             calls["rpki"] = lambda: client.rpki_asn(asn, start_date=start, end_date=end, limit=_FULL)
+        if "rpki" in checks:
+            calls["rpki_repos"] = lambda: client.rpki_repositories(days=7, series="false")
         if "irr" in checks:
             calls["irr"] = lambda: client.irr_asn(asn, start_date=start, end_date=end, limit=_FULL)
         if want_transit:
@@ -230,6 +232,15 @@ def register_operator_tools(mcp: FastMCP, client: BGPHorizonClient) -> None:
             if not_found:
                 findings.append(_rpki_notfound_finding(asn, total, not_found, all_uncovered=len(missing) == total,
                                                        detail=detail))
+
+        # Repositories publishing the ROAs --------------------------------
+        if "rpki" in checks:
+            repo_rows = _roa_repositories(distinct_roas, got.get("rpki_repos"))
+            if repo_rows is not None:
+                score["roa_repositories"] = repo_rows
+                troubled = [r for r in repo_rows if r.get("status") not in (None, "ok")]
+                if troubled:
+                    findings.append(_repository_finding(asn, troubled))
 
         # ROA max-length exposure ---------------------------------------
         if loose:
@@ -548,6 +559,11 @@ def register_operator_tools(mcp: FastMCP, client: BGPHorizonClient) -> None:
             ]
             if authorizing:
                 rpki_status = {"status": "valid", "authorized_by": origin_asn}
+                repos = sorted({r["repository"] for r in authorizing if r.get("repository")})
+                if repos:
+                    # Where the authorizing ROA is published: if that repository goes
+                    # down, the ROA lapses and the route turns NotFound or Invalid.
+                    rpki_status["repository"] = repos[0] if len(repos) == 1 else repos
             else:
                 # Every covering ROA is returned (RFC 6811), so name each one: an AS0 ROA
                 # or a max_length shorter than the announcement is the usual cause.
@@ -555,6 +571,8 @@ def register_operator_tools(mcp: FastMCP, client: BGPHorizonClient) -> None:
                     {(r.get("cidr"), r.get("origin_asn"), r.get("max_length")) for r in records},
                     key=lambda x: (str(x[0]), x[1] or 0, x[2] or 0),
                 )
+                roa_repo = {(r.get("cidr"), r.get("origin_asn"), r.get("max_length")): r.get("repository")
+                            for r in records if r.get("repository")}
                 parts = [f"{c} AS{o} max /{m}" for c, o, m in covering]
                 if all(o == 0 for _, o, _ in covering):
                     why = "the covering ROA(s) are AS0, the holder's 'do not route' marker"
@@ -564,7 +582,11 @@ def register_operator_tools(mcp: FastMCP, client: BGPHorizonClient) -> None:
                     why = f"no covering ROA authorizes AS{origin_asn}"
                 rpki_status = {
                     "status": "invalid",
-                    "covering_roas": [{"cidr": c, "origin_asn": o, "max_length": m} for c, o, m in covering],
+                    "covering_roas": [
+                        {"cidr": c, "origin_asn": o, "max_length": m,
+                         **({"repository": roa_repo[(c, o, m)]} if roa_repo.get((c, o, m)) else {})}
+                        for c, o, m in covering
+                    ],
                     "reason": f"RPKI-invalid: {why} (covering: {'; '.join(parts)}).",
                     "would_be_rejected_by": "any network performing origin validation",
                 }
@@ -806,6 +828,56 @@ def _rpki_invalid_finding(asn: int, rows: list[dict]) -> dict:
         "detail": f"{len(rows)} announced prefixes are RPKI-invalid: a ROA covers them but none "
         f"authorizes AS{asn} at that length. Networks performing origin validation drop these routes.",
         "remediation": " ".join(steps),
+    }
+
+
+def _roa_repositories(roas: list[dict], repos_resp: Any) -> Optional[list[dict]]:
+    """The repositories publishing an ASN's ROAs, each with its ROA count and its
+    status from /rpki/repositories. None when no ROA carries a repository."""
+    counts: dict[str, int] = {}
+    for r in roas:
+        if r.get("repository"):
+            counts[r["repository"]] = counts.get(r["repository"], 0) + 1
+    if not counts:
+        return None
+    status = {}
+    if repos_resp is not None and not isinstance(repos_resp, Exception):
+        status = {x.get("repository"): x for x in repos_resp.get("repositories") or []}
+    rows = []
+    for repo, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
+        row: dict[str, Any] = {"repository": repo, "roas": n}
+        st = status.get(repo)
+        if st:
+            row["status"] = st.get("status")
+            if st.get("status") != "ok":
+                row["vrps"], row["baseline_vrps"] = st.get("vrps"), st.get("baseline_vrps")
+                if (st.get("sync") or {}).get("state"):
+                    row["sync_state"] = st["sync"]["state"]
+                    if st["sync"].get("last_synced"):
+                        row["last_synced"] = st["sync"]["last_synced"]
+                if st.get("earliest_expiry"):
+                    row["earliest_expiry"] = st["earliest_expiry"]
+        rows.append(row)
+    return rows
+
+
+def _repository_finding(asn: int, rows: list[dict]) -> dict:
+    """A repository publishing the ASN's ROAs is down, degraded or failing to sync."""
+    worst = "high" if any(r.get("status") == "outage" for r in rows) else "medium"
+    names = ", ".join(f"{r['repository']} ({r.get('status')}, {r['roas']} ROAs)" for r in rows[:5])
+    return {
+        "check": "rpki_repository",
+        "severity": worst,
+        "count": sum(r["roas"] for r in rows),
+        "rows": rows,
+        "detail": f"AS{asn}'s ROAs are published in RPKI repositories that are not healthy: {names}. "
+        "While a repository cannot be fetched, validators serve cached copies until they expire "
+        "(`earliest_expiry`); then the ROAs lapse and the routes read NotFound, or Invalid under a "
+        "covering ROA, until it recovers.",
+        "remediation": "If the repository is your own (delegated RPKI, such as Krill), check that its "
+        "RRDP and rsync endpoints answer and that its certificate and manifests are current. If it "
+        "is your RIR's or a hosting provider's, contact them. Use rpki_repositories with the "
+        "repository for its run-by-run history.",
     }
 
 
