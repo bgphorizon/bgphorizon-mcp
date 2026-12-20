@@ -183,6 +183,13 @@ def register_rpki_tools(mcp: FastMCP, client: BGPHorizonClient) -> None:
         ASNs with the most VRPs there, and during an ongoing drop `missing_origins`: the
         ASNs whose VRPs are gone. `daily_changes` lists the days in the window when VRPs or
         ASPAs were added or removed (the last run of each UTC day against the day before).
+        `objects` is the latest run's object counts (valid, invalid, failed parse).
+        `parse_failures` (absent when none) counts the runs in the window in which objects
+        failed to parse or validate, with the first and last such run and the most of
+        each kind in one run. A broken CA can fail only on some runs, so check it even
+        when `objects` reads clean: VRPs that vanish while the repository syncs, with
+        manifests failing to parse, point to the CAs publishing there, not to holders
+        deleting their ROAs.
 
         With `repository` and `date`: that day's changes in full. `vrps` lists each VRP
         added or removed; `elsewhere` on a removed VRP means another repository still
@@ -217,6 +224,8 @@ def register_rpki_tools(mcp: FastMCP, client: BGPHorizonClient) -> None:
                 "change_pct": d.get("change_pct"),
                 "latest": d.get("latest") or [],
                 "sync": d.get("sync"),
+                "objects": d.get("objects") or {},
+                "parse_failures": d.get("parse_failures"),
                 "incidents": d.get("incidents") or [],
                 "top_origins": (d.get("top_origins") or [])[:10],
                 "runs": runs,

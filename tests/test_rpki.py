@@ -40,6 +40,9 @@ class FakeClient:
                 "window_days": p.get("days"), "status": "ok", "baseline_vrps": 14950, "change_pct": 0,
                 "runs": runs, "incidents": [{"start": "2026-10-05T04:00:00Z", "ongoing": False, "min_vrps": 250}],
                 "latest": [], "top_origins": [{"asn": a, "vrps": 10} for a in range(20)],
+                "objects": {"manifest:valid": 14, "manifest:failed parse": 0},
+                "parse_failures": {"runs": 29, "runs_total": 331, "first": "2026-12-14T10:34:43Z",
+                                   "last": "2026-12-20T14:41:49Z", "max": {"manifest:failed parse": 8}},
                 "missing_origins": {"reference_run": "2026-10-05T03:00:00Z", "total": 80,
                                     "origins": [{"asn": a, "vrps": 1} for a in range(80)]}}
 
@@ -96,6 +99,9 @@ def test_one_repository_by_unique_name():
     assert out["runs_total"] == 9
     assert len(out["top_origins"]) == 10
     assert out["missing_origins"]["total"] == 80 and len(out["missing_origins"]["origins"]) == 50
+    # Failures seen on some runs are reported even when the latest run reads clean.
+    assert out["objects"]["manifest:failed parse"] == 0
+    assert out["parse_failures"]["runs"] == 29 and out["parse_failures"]["max"]["manifest:failed parse"] == 8
 
 
 def test_repository_name_must_be_unique():
