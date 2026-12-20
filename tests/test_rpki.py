@@ -172,3 +172,46 @@ def test_health_check_repository_rows_and_finding():
     rows = _roa_repositories(roas, RuntimeError("down"))
     assert all("status" not in r for r in rows)
     assert _roa_repositories([{"cidr": "10.0.0.0/24"}], None) is None
+
+
+class ChangesClient(FakeClient):
+    def rpki_repository_changes(self, repository, **p):
+        self.calls.append(("repo_changes", repository, p))
+        vrps = [{"change": "removed", "prefix": f"10.{i // 256}.{i % 256}.0/24", "max_length": 24,
+                 "origin_asn": 64500 + i % 60, "ta": "apnic", "elsewhere": i == 0} for i in range(400)]
+        return {"repository": repository, "date": p.get("date", "2026-12-18"), "from_run": "2026-12-17T23:39:03Z",
+                "to_run": "2026-12-18T12:49:24Z", "ongoing": "date" not in p, "vrps_added": 0, "vrps_removed": 400,
+                "by_origin": [{"asn": 64500 + i, "added": 0, "removed": 7} for i in range(60)],
+                "vrps": vrps, "limit": 5000, "truncated": False, "aspa_compared": True,
+                "aspas": [{"change": "changed", "customer_asn": 1, "ta": "ripe",
+                           "providers_before": [2, 3], "providers_after": [3, 4]}]}
+
+
+def test_repository_changes_for_a_day():
+    c = ChangesClient()
+    out = call(c, "rpki_repositories", {"repository": "idnic", "date": "2026-12-17"})
+    assert c.calls[-1] == ("repo_changes", IDNIC, {"limit": 5000, "date": "2026-12-17"})
+    assert out["vrps_removed"] == 400 and len(out["vrps"]) == 300
+    assert out["removed_still_published_elsewhere"] == 1
+    assert len(out["by_origin"]) == 50 and out["by_origin_total"] == 60
+    assert out["aspas"][0]["providers_added"] == [4] and out["aspas"][0]["providers_removed"] == [2]
+    codes = [w["code"] for w in out["warnings"]]
+    assert codes.count("truncated") == 2 and "ongoing" not in codes
+
+
+def test_repository_changes_today_is_ongoing():
+    c = ChangesClient()
+    out = call(c, "rpki_repositories", {"repository": IDNIC, "date": "today"})
+    assert c.calls[-1] == ("repo_changes", IDNIC, {"limit": 5000})
+    assert "ongoing" in [w["code"] for w in out["warnings"]]
+
+
+def test_repository_lists_only_days_with_changes():
+    class C(FakeClient):
+        def rpki_repository(self, repository, **p):
+            d = super().rpki_repository(repository, **p)
+            d["daily_changes"] = [{"date": "2026-10-04", "vrps_added": 0, "vrps_removed": 0},
+                                  {"date": "2026-10-05", "vrps_added": 0, "vrps_removed": 14700}]
+            return d
+    out = call(C(), "rpki_repositories", {"repository": IDNIC})
+    assert [d["date"] for d in out["daily_changes"]] == ["2026-10-05"]

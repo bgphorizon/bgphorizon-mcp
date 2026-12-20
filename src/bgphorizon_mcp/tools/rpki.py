@@ -22,6 +22,9 @@ from ..common import api_tool, default_window, meta, normalize_asn, warning
 RUNS_MAX = 300
 # Providers listed per ASPA before the list is cut (the count is always given).
 PROVIDERS_MAX = 40
+# VRPs and origins listed for one day's repository changes (counts cover all).
+CHANGES_VRPS_MAX = 300
+CHANGES_ORIGINS_MAX = 50
 
 
 def _repo_row(r: dict) -> dict:
@@ -104,6 +107,53 @@ def resolve_repository(client: BGPHorizonClient, name: str, days: int) -> str:
     raise ValueError(f"{name!r} matches {len(matches)} repositories: {', '.join(matches[:10])}; pass the full rsync URI")
 
 
+def _aspa_day_change(a: dict) -> dict:
+    """An ASPA added, removed or changed in a repository: the providers gained
+    and lost, each list cut to PROVIDERS_MAX."""
+    before, after = a.get("providers_before") or [], a.get("providers_after") or []
+    added = [p for p in after if p not in before]
+    removed = [p for p in before if p not in after]
+    out = {"change": a.get("change"), "customer_asn": a.get("customer_asn"), "ta": a.get("ta"),
+           "provider_count": len(after) if a.get("change") != "removed" else len(before),
+           "providers_added": added[:PROVIDERS_MAX], "providers_removed": removed[:PROVIDERS_MAX]}
+    if len(added) > PROVIDERS_MAX or len(removed) > PROVIDERS_MAX:
+        out["providers_truncated"] = True
+    return out
+
+
+def repository_changes(d: dict) -> dict:
+    """One day's changes in a repository, capped for a model."""
+    vrps = d.get("vrps") or []
+    origins = d.get("by_origin") or []
+    total = (d.get("vrps_added") or 0) + (d.get("vrps_removed") or 0)
+    warnings: list[dict] = []
+    if len(vrps) > CHANGES_VRPS_MAX or d.get("truncated"):
+        warnings.append(warning("truncated", f"{min(len(vrps), CHANGES_VRPS_MAX)} of {total} changed VRPs listed (removed first); "
+                                             "vrps_added, vrps_removed and by_origin cover all of them."))
+    if len(origins) > CHANGES_ORIGINS_MAX:
+        warnings.append(warning("truncated", f"{CHANGES_ORIGINS_MAX} of {len(origins)} origin ASNs listed in by_origin, most changes first."))
+    if d.get("ongoing"):
+        warnings.append(warning("ongoing", "The day is not over: to_run is the latest run, so later runs can change the result."))
+    removed = [v for v in vrps if v.get("change") == "removed"]
+    return {
+        "repository": d.get("repository"),
+        "date": d.get("date"),
+        "from_run": d.get("from_run"),
+        "to_run": d.get("to_run"),
+        "ongoing": d.get("ongoing"),
+        "vrps_added": d.get("vrps_added"),
+        "vrps_removed": d.get("vrps_removed"),
+        "removed_still_published_elsewhere": sum(1 for v in removed if v.get("elsewhere")),
+        "by_origin": origins[:CHANGES_ORIGINS_MAX],
+        "by_origin_total": len(origins),
+        "vrps": vrps[:CHANGES_VRPS_MAX],
+        "aspa_compared": d.get("aspa_compared"),
+        "aspas": [_aspa_day_change(a) for a in d.get("aspas") or []],
+        "warnings": warnings + [warning("partial_result", w) for w in d.get("warnings") or []],
+        "meta": meta("registry"),
+    }
+
+
 def register_rpki_tools(mcp: FastMCP, client: BGPHorizonClient) -> None:
     # -- rpki_repositories ---------------------------------------------------
     @api_tool(mcp)
@@ -112,6 +162,7 @@ def register_rpki_tools(mcp: FastMCP, client: BGPHorizonClient) -> None:
         days: Annotated[int, Field(description="Window in days, ending now (1-90)")] = 7,
         status: Optional[Literal["outage", "degraded", "sync_failing", "ok", "inactive"]] = None,
         trust_anchor: Optional[Literal["afrinic", "apnic", "arin", "lacnic", "ripe"]] = None,
+        date: Annotated[Optional[str], Field(description="With repository: list the VRPs and ASPAs it added and removed on this UTC day (YYYY-MM-DD, or 'today')")] = None,
     ) -> dict:
         """Health of the RPKI repositories (publication points) that publish ROAs and
         ASPAs. When a repository cannot be fetched, validators keep serving cached
@@ -130,9 +181,25 @@ def register_rpki_tools(mcp: FastMCP, client: BGPHorizonClient) -> None:
         With `repository`: that repository run by run (`runs`, kept where the count moved
         by 1% or 10 VRPs, or the sync state changed), each drop with start, low point and recovery, the origin
         ASNs with the most VRPs there, and during an ongoing drop `missing_origins`: the
-        ASNs whose VRPs are gone. Our validator runs about every 40 minutes; counts go
-        back to 2026-08-19, sync state to 2026-11-18."""
+        ASNs whose VRPs are gone. `daily_changes` lists the days in the window when VRPs or
+        ASPAs were added or removed (the last run of each UTC day against the day before).
+
+        With `repository` and `date`: that day's changes in full. `vrps` lists each VRP
+        added or removed; `elsewhere` on a removed VRP means another repository still
+        publishes it, so route validation did not change, and on an added VRP that it moved
+        here from another repository. `by_origin` counts the changes per origin ASN; `aspas`
+        lists ASPAs added, removed or with changed providers (from 2026-11-19). Use it to
+        name the networks a drop affected.
+
+        Our validator runs about every 40 minutes; counts go back to 2026-08-19, sync
+        state to 2026-11-18."""
         days = max(1, min(int(days), 90))
+        if repository and date:
+            uri = resolve_repository(client, repository, days)
+            params: dict[str, Any] = {"limit": 5000}
+            if date.strip().lower() not in ("today", "latest"):
+                params["date"] = date.strip()
+            return repository_changes(client.rpki_repository_changes(uri, **params))
         if repository:
             uri = resolve_repository(client, repository, days)
             d = client.rpki_repository(uri, days=days)
@@ -155,6 +222,9 @@ def register_rpki_tools(mcp: FastMCP, client: BGPHorizonClient) -> None:
                 "runs": runs,
                 "runs_total": len(d.get("runs") or []),
             }
+            out["daily_changes"] = [c for c in d.get("daily_changes") or []
+                                    if c.get("vrps_added") or c.get("vrps_removed") or c.get("aspas_added")
+                                    or c.get("aspas_removed") or c.get("aspas_changed")]
             if d.get("missing_origins"):
                 mo = d["missing_origins"]
                 out["missing_origins"] = {"reference_run": mo.get("reference_run"), "total": mo.get("total"),

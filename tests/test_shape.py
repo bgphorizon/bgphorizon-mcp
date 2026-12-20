@@ -56,6 +56,10 @@ def test_detection_direction_offender_vs_victim():
     assert _shape.detection_direction(inc_self, 999) == "third_party"
     # no asn context → no direction
     assert _shape.detection_direction(inc_hijack, None) is None
+    # A repository problem's actor is the affected network, never the offender.
+    inc_repo = {"detection_type": "rpki_repository_problem", "actor_as": 30031, "baseline_asns": []}
+    assert _shape.detection_direction(inc_repo, 30031) == "queried_entity_is_affected"
+    assert _shape.detection_direction(inc_repo, 999) == "third_party"
 
 
 def test_upstream_aggregation_shares_sum_to_one():

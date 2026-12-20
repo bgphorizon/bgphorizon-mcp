@@ -194,6 +194,10 @@ class BGPHorizonClient:
         """One RPKI repository run by run (/rpki/repository)."""
         return self.get("/rpki/repository", repository=repository, **p)
 
+    def rpki_repository_changes(self, repository: str, **p: Any) -> Any:
+        """The VRPs and ASPAs one repository added and removed on one day (/rpki/repository/changes)."""
+        return self.get("/rpki/repository/changes", repository=repository, **p)
+
     def aspa_asn(self, asn: int | str, **p: Any) -> Any:
         return self.get("/aspa/asn", asn=asn, **p)
 

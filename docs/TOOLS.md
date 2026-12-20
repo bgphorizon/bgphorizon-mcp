@@ -827,7 +827,8 @@ Health of the RPKI repositories (publication points) that publish ROAs and ASPAs
     "repository": { "type": "string", "description": "rsync URI, or a unique part of it such as 'idnic'" },
     "days":   { "type": "integer", "default": 7, "description": "1 to 90" },
     "status": { "enum": ["outage","degraded","sync_failing","ok","inactive"] },
-    "trust_anchor": { "enum": ["afrinic","apnic","arin","lacnic","ripe"] } } } }
+    "trust_anchor": { "enum": ["afrinic","apnic","arin","lacnic","ripe"] },
+    "date": { "type": "string", "description": "with repository: that UTC day's changes, YYYY-MM-DD or 'today'" } } } }
 ```
 
 Without `repository`, every repository worst first:
@@ -859,8 +860,33 @@ With `repository`, one repository run by run:
   "top_origins": [{ "asn": 23693, "vrps": 1072 }, { "asn": 24203, "vrps": 811 }],
   "runs": [{ "t": "2026-10-05T02:28:53Z", "vrps": 11021 }, { "t": "2026-10-05T03:13:52Z", "vrps": 1367 },
            { "t": "2026-10-05T03:59:23Z", "vrps": 251 }, { "t": "2026-10-05T06:58:27Z", "vrps": 10033 }],
-  "runs_total": 2061 }
+  "runs_total": 2061,
+  "daily_changes": [{ "date": "2026-11-18", "from_run": "2026-11-17T23:41:02Z", "to_run": "2026-11-18T23:37:39Z",
+                      "vrps_added": 14, "vrps_removed": 3, "aspa_compared": false,
+                      "aspas_added": 0, "aspas_removed": 0, "aspas_changed": 0 }] }
 ```
+
+`daily_changes` lists only the days when something was added or removed, comparing the
+last run of each UTC day with the last run of the day before.
+
+With `repository` and `date`, what the repository added and removed that day:
+
+```jsonc
+{ "repository": "rsync://rpki.sub.apnic.net/repository", "date": "2026-12-18",
+  "from_run": "2026-12-17T23:39:03Z", "to_run": "2026-12-18T12:49:24Z", "ongoing": true,
+  "vrps_added": 0, "vrps_removed": 58, "removed_still_published_elsewhere": 0,
+  "by_origin": [{ "asn": 14618, "added": 0, "removed": 12 }, { "asn": 136792, "added": 0, "removed": 8 }],
+  "by_origin_total": 7,
+  "vrps": [{ "change": "removed", "prefix": "147.28.36.0/24", "max_length": 24,
+             "origin_asn": 14618, "ta": "ripe", "elsewhere": false }],
+  "aspa_compared": true, "aspas": [] }
+```
+
+`elsewhere` on a removed VRP means another repository still publishes it, so route
+validation did not change; on an added VRP, that it moved here from another repository.
+`aspas` gives each ASPA added, removed or with changed providers (`providers_added`,
+`providers_removed`), compared from 2026-11-19. At most 300 VRPs and 50 origins are
+listed; the counts cover every change.
 
 When a repository cannot be fetched, validators keep serving the cached objects
 until they expire; then its VRPs vanish and routes read NotFound (or Invalid under

@@ -473,8 +473,10 @@ def register_investigation_tools(mcp: FastMCP, client: BGPHorizonClient) -> None
     ) -> dict:
         """Platform findings for an ASN or prefix, with direction made explicit.
         `direction` (queried_entity_is_invalid_party | queried_entity_is_baseline |
-        queried_entity_announced_own_space | third_party) tells you whether the queried
-        entity is the offender, the victim, or changing routes inside its own space.
+        queried_entity_announced_own_space | queried_entity_is_affected | third_party)
+        tells you whether the queried entity is the offender, the victim, changing routes
+        inside its own space, or affected by someone else's failure (an RPKI repository
+        problem: the repository publishing its ROAs is failing).
         Reading actor_as against baseline_asns by hand inverts conclusions.
 
         Pages through the API until `max_incidents` or the end. `complete=true` means

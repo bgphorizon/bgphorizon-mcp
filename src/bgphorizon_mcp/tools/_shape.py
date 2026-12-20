@@ -146,6 +146,11 @@ def transitions_from_days(days: list[dict]) -> list[dict]:
 
 # -- detections --------------------------------------------------------------
 
+# Detection types whose actor_as is the affected network, not a party doing
+# something wrong.
+_AFFECTED_ACTOR_TYPES = {"rpki_repository_problem"}
+
+
 def detection_direction(incident: dict, asn: int | None) -> str | None:
     """Explicit direction relative to a queried ASN. Reading actor_as vs
     baseline_asns wrong inverts a report's conclusion, so we compute it."""
@@ -153,6 +158,11 @@ def detection_direction(incident: dict, asn: int | None) -> str | None:
         return None
     baseline = incident.get("baseline_asns") or []
     actor = incident.get("actor_as")
+    if actor == asn and incident.get("detection_type") in _AFFECTED_ACTOR_TYPES:
+        # The actor is the network the finding is about, not an offender: for a
+        # repository problem, the network whose ROAs a failing RPKI repository
+        # publishes.
+        return "queried_entity_is_affected"
     if actor == asn and asn in baseline:
         # Announcer and holder are the same network: its own routing change (a new
         # more-specific of its own block, a route longer than its own ROA allows),

@@ -149,7 +149,8 @@ OpenAI Agents SDK, LangChain, n8n, VS Code) and reverse-proxy config.
 
 **RPKI infrastructure tools (2):** `rpki_repositories` (health of the repositories that
 publish ROAs and ASPAs: an outage there turns routes NotFound or Invalid without the
-holder doing anything) and `aspa` (a network's published providers, ASPA history, and
+holder doing anything; with a date, the VRPs and ASPAs a repository added and removed
+that day) and `aspa` (a network's published providers, ASPA history, and
 AS path verification for route leaks and forged hops).
 
 **Blackhole tool (1):** `blackholes` (the blackhole (RTBH) routes the route collectors

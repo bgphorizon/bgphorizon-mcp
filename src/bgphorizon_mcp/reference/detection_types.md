@@ -46,9 +46,12 @@ like the target of a hijack.
 
 The `detections` tool computes an explicit `direction` field to remove this trap:
 `queried_entity_is_invalid_party` | `queried_entity_is_baseline` |
-`queried_entity_announced_own_space` | `third_party`. The own-space value is a network
-announcing inside space it already holds (for example a new, smaller prefix of its
-own block); it is neither the victim nor the offender.
+`queried_entity_announced_own_space` | `queried_entity_is_affected` | `third_party`. The
+own-space value is a network announcing inside space it already holds (for example a new,
+smaller prefix of its own block); it is neither the victim nor the offender. The affected
+value is used for `rpki_repository_problem`: the RPKI repository that publishes the
+network's ROAs is failing, and the network's VRPs are gone or only served from cache. The
+network did nothing wrong; describe it as affected by the repository's failure.
 
 ### Order of `baseline_asns` and the usual origin
 
